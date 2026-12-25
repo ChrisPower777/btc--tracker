@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BTC 15m Live Paper Tracker</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.45 system-ui,sans-serif;max-width:460px;margin:auto;padding:16px}
+section{border:1px solid #8886;border-radius:14px;padding:14px;margin-bottom:12px}
+input,button{font:18px system-ui;padding:10px;width:100%;box-sizing:border-box;margin:4px 0 10px;border-radius:10px;border:1px solid #8888}
+b.big{font-size:28px;display:block}
+small{opacity:.7}
+</style></head><body>
+<h2>BTC 15m paper tracker</h2>
+<small>Untested estimate. Paper calls only. Keep this screen open while it records.</small>
+<section id="live">Loading…</section>
+<section id="manual" hidden>
+<small>Kalshi data didn’t load. Enter this window’s numbers:</small>
+<label>Target $<input id="t" inputmode="decimal"></label>
+<label>Up ask ¢<input id="y" inputmode="decimal"></label>
+<label>Down ask ¢<input id="d" inputmode="decimal"></label>
+</section>
+<section><div id="score"></div><div id="list"></div></section>
+<script>
+const CB='https://api.exchange.coinbase.com/products/BTC-USD/',K='https://api.elections.kalshi.com/trade-api/v2/markets';
+const $=i=>document.getElementById(i);
+let L=[];try{L=JSON.parse(localStorage.getItem('v2'))||[]}catch(e){}
+const save=()=>{try{localStorage.setItem('v2',JSON.stringify(L))}catch(e){}};
+const get=async u=>{const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw Error(r.status);return r.json()};
+function cdf(z){const k=1/(1+.2316419*Math.abs(z));const q=Math.exp(-z*z/2)/2.5066283*k*(.3193815+k*(-.3565638+k*(1.781478+k*(-1.821256+k*1.330274))));return z>0?1-q:q}
+const fee=c=>7*(c/100)*(1-c/100);
+let win=0,busy=false;
+async function tick(){
+ if(busy)return;busy=true;
+ try{
+  const [tk,cs]=await Promise.all([get(CB+'ticker'),get(CB+'candles?granularity=900')]);
+  const price=+tk.price,rng=cs.slice(1,9).reduce((s,c)=>s+c[2]-c[1],0)/8;
+  let close=Math.ceil((Date.now()+1)/9e5)*9e5,t,y,d,ticker=null;
+  try{
+   const j=await get(K+'?series_ticker=KXBTC15M&status=open');
+   const m=j.markets.filter(m=>Date.parse(m.close_time)>Date.now()).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
+   t=+m.floor_strike;y=m.yes_ask_dollars*100;d=m.no_ask_dollars*100;close=Date.parse(m.close_time);ticker=m.ticker;$('manual').hidden=true;
+  }catch(e){
+   $('manual').hidden=false;
+   if(win&&win!==close)['t','y','d'].forEach(i=>$(i).value='');
+   [t,y,d]=['t','y','d'].map(i=>parseFloat($(i).value.replace(/[$,]/g,'')));
+  }
+  win=close;
+  const min=(close-Date.now())/6e4;
+  let txt='Waiting for numbers',info='',grade='';
+  if(t>0&&y>0&&y<100&&d>0&&d<100&&rng>0){
+   const sd=rng/1.6*Math.sqrt(Math.max(min-2/3,.33)/15),p=100*cdf((price-t)/sd);
+   const up=p-y-fee(y),dn=100-p-d-fee(d),side=up>=dn?'UP':'DOWN',edge=Math.max(up,dn),cost=side=='UP'?y:d;
+   const ok=edge>=5&&min>=2&&min<=12;
+   const g=edge>=10?'A':edge>=7?'B':edge>=5?'C':edge>=0?'D':'F';
+   txt=ok?g+' · BUY '+side+' (paper)':g+' · NO BUY';
+   const mv=cs[0][4]-cs[0][3];
+   const dir=cs.slice(1,5).map(c=>c[4]>=c[3]?'▲':'▼').reverse().join(' ');
+   info='<hr>Model: Up '+p.toFixed(0)+'% / Down '+(100-p).toFixed(0)+'%<br>Ask: Up '+y.toFixed(0)+'¢ / Down '+d.toFixed(0)+'¢<br>Edge after fees: Up '+up.toFixed(1)+'¢ / Down '+dn.toFixed(1)+'¢<br>Best side: '+side+', fee '+fee(cost).toFixed(1)+'¢, pays 100¢ if right<br>Price vs target: '+(price-t>=0?'+':'−')+'$'+Math.abs(price-t).toFixed(0)+'<br>This 15m candle: '+(mv>=0?'+':'−')+'$'+Math.abs(mv).toFixed(0)+'<br>Avg 15m swing: $'+rng.toFixed(0)+'<br>Last 4 candles: '+dir+(edge>=5&&!ok?'<br>Outside the 2–12 minute window':'')+(edge>=15?'<br><b>Very big edge: more likely bad data or a model error.</b>':'');
+   if(ok)grade=g;
+   if(ok&&!L.some(c=>c.close===close)){L.push({close,ticker,t,side,cost,grade,res:null});save()}
+  }
+  $('live').innerHTML='<b class="big">'+txt+'</b>BTC (Coinbase) $'+price.toLocaleString()+'<br>Target '+(t?'$'+t.toLocaleString():'—')+' · '+min.toFixed(1)+' min left<br><small>Updated '+new Date().toLocaleTimeString()+(ticker?' · Kalshi live':' · Kalshi prices typed by you')+'</small>'+info;
+  await settle();
+ }catch(e){$('live').textContent='Live price didn’t load. Retrying…'}
+ busy=false;draw();
+}
+async function settle(){
+ for(const c of L.filter(c=>c.res===null&&Date.now()>c.close+9e4)){
+  try{
+   if(c.ticker){const m=(await get(K+'/'+c.ticker)).market;if(m.result==='yes'||m.result==='no'){c.res=(m.result==='yes')===(c.side==='UP');save()}}
+   else{const iso=x=>new Date(x).toISOString();const k=await get(CB+'candles?granularity=60&start='+iso(c.close-6e4)+'&end='+iso(c.close-1));
+    const row=k.find(r=>r[0]*1000===c.close-6e4);if(row){c.res=(row[4]>=c.t)===(c.side==='UP');c.est=true;save()}}
+  }catch(e){}
+ }
+}
+function draw(){
+ const s=L.filter(c=>c.res!==null),w=s.filter(c=>c.res).length;
+ const net=s.reduce((a,c)=>a+(c.res?100:0)-c.cost-fee(c.cost),0)/100;
+ $('score').innerHTML='<b>'+s.length+' settled · '+w+' won</b><br>Paper profit, 1 contract each: '+net.toFixed(2)+' USD';
+ $('list').innerHTML=['A','B','C'].map(g=>{const x=s.filter(c=>c.grade===g);return '<div>Grade '+g+': '+x.filter(c=>c.res).length+' won of '+x.length+'</div>'}).join('')+'<hr>'+L.slice(-10).reverse().map(c=>'<div>'+new Date(c.close).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+' '+c.side+' '+c.cost.toFixed(0)+'¢ '+(c.res===null?'open':c.res?'won':'lost')+(c.est?' (est.)':'')+'</div>').join('');
+}
+draw();tick();setInterval(tick,5000);
+</script></body></html>
